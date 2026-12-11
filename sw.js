@@ -1,7 +1,7 @@
 // Offline support. When online, every file is re-checked with GitHub (cheap if unchanged),
 // so new versions show up right away; when offline, the saved copy is used.
 // Bump VERSION on every release: that's what tells open apps to reload.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = 'momowes-' + VERSION;
 const FILES = ['./', 'index.html', 'invoice.js', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 

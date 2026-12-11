@@ -68,7 +68,9 @@
   .clip { font-size: 12px; color: var(--muted); }
   .empty { color: var(--muted); text-align: center; padding: 28px 0; }
   .footer-links { text-align: center; padding: 4px 0 20px; }
-  .footer-links button { color: var(--accent); font-size: 14px; padding: 8px; }
+  .footer-links button, .footer-links .restore { color: var(--accent); font-size: 15px; padding: 8px 12px; cursor: pointer; display: inline-block; }
+  .backup-note { color: var(--muted); font-size: 13px; }
+  .backup-note.stale { color: var(--owed); }
   .fabs {
     position: fixed; left: 0; right: 0; display: flex; gap: 10px; justify-content: center;
     bottom: calc(18px + env(safe-area-inset-bottom)); padding: 0 16px; z-index: 5;
@@ -147,6 +149,11 @@
 
   <div id="list"></div>
 
+  <div class="footer-links">
+    <div class="backup-note" id="backupNote"></div>
+    <button id="backupBtn">Back up</button>
+    <label class="restore">Restore<input type="file" id="restoreInput" accept=".json,application/json,text/plain" hidden></label>
+  </div>
 </main>
 
 <div class="fabs">
@@ -300,6 +307,9 @@ function computeStatus() {
 let filter = 'unpaid';
 
 function render() {
+  // Data changed, so a backup prepared earlier would be out of date.
+  if (backupFile) { backupFile = null; backupBtn.textContent = 'Back up'; }
+  renderBackupNote();
   const { status, balance } = computeStatus();
   document.getElementById('balance').textContent = money.format(Math.max(0, balance));
   const unpaid = entries.filter(e => e.type === 'expense' && status[e.id] > 0);
@@ -562,6 +572,88 @@ document.getElementById('sendBtn').onclick = async () => {
   });
   await shareOrDownload(null, `Hi Mom! Here's what's still owed:\n\n${lines.join('\n')}\n\nTotal: ${money.format(balance)}`);
 };
+
+// ---------- Backup / restore ----------
+// One .json file with every entry, every photo/scan and the invoice settings.
+const BACKUP_KEY = 'momowes.lastBackup';
+const backupBtn = document.getElementById('backupBtn');
+let backupFile = null;
+
+function renderBackupNote() {
+  const el = document.getElementById('backupNote');
+  const last = Number(localStorage.getItem(BACKUP_KEY)) || 0;
+  const days = last ? Math.floor((Date.now() - last) / 86400000) : null;
+  el.textContent = !entries.length ? ''
+    : last === 0 ? 'Not backed up yet'
+    : days === 0 ? 'Backed up today'
+    : `Last backup ${days} day${days > 1 ? 's' : ''} ago`;
+  el.classList.toggle('stale', entries.length > 0 && (last === 0 || days >= 14));
+}
+
+const blobToDataUrl = b => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
+
+// Step 1 builds the file; step 2 (a second tap) shares it — iPhone only allows sharing straight from a tap.
+backupBtn.onclick = async () => {
+  if (backupFile) {
+    const payload = { files: [backupFile] };
+    try {
+      if (navigator.share && navigator.canShare && navigator.canShare(payload)) await navigator.share(payload);
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(backupFile); a.download = backupFile.name; a.click(); }
+      localStorage.setItem(BACKUP_KEY, String(Date.now()));
+    } catch (err) {
+      if (err.name !== 'AbortError') alert('Backup failed: ' + err.message);
+    }
+    backupFile = null; backupBtn.textContent = 'Back up'; renderBackupNote();
+    return;
+  }
+  backupBtn.disabled = true; backupBtn.textContent = 'Preparing…';
+  try {
+    const files = {};
+    for (const e of entries) for (const id of Object.values(e.files || {})) {
+      const blob = await getFile(id);
+      if (blob) files[id] = await blobToDataUrl(blob);
+    }
+    const data = { app: 'momowes', format: 1, created: new Date().toISOString(), entries, files, invoice: invSettings() };
+    const day = todayStr();
+    backupFile = new File([JSON.stringify(data)], `Mom Owes backup ${day}.json`, { type: 'application/json' });
+    const mb = backupFile.size / 1048576;
+    backupBtn.textContent = `Save backup (${mb < 1 ? Math.max(1, Math.round(mb * 1024)) + ' KB' : mb.toFixed(1) + ' MB'})`;
+  } catch (err) {
+    alert('Could not prepare the backup: ' + err.message);
+    backupBtn.textContent = 'Back up';
+  }
+  backupBtn.disabled = false;
+};
+
+// Restore merges: anything already on this phone is kept; only missing entries are added.
+document.getElementById('restoreInput').addEventListener('change', async e => {
+  const file = e.target.files[0]; e.target.value = '';
+  if (!file) return;
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { data = null; }
+  if (!data || data.app !== 'momowes' || !Array.isArray(data.entries)) {
+    alert("That file isn't a Mom Owes backup."); return;
+  }
+  const have = new Set(entries.map(x => x.id));
+  const incoming = data.entries.filter(x => x && x.id && !have.has(x.id));
+  if (!incoming.length) { alert('Everything in that backup is already on this phone.'); return; }
+  const photoCount = incoming.reduce((s, x) => s + Object.keys(x.files || {}).length, 0);
+  if (!confirm(`Restore ${incoming.length} entr${incoming.length > 1 ? 'ies' : 'y'}${photoCount ? ` and ${photoCount} photo${photoCount > 1 ? 's' : ''}` : ''} from ${new Date(data.created).toLocaleDateString()}?\n\nNothing already in the app will be changed.`)) return;
+  try {
+    for (const x of incoming) for (const id of Object.values(x.files || {})) {
+      const url = data.files && data.files[id];
+      if (url) await putFile(id, await (await fetch(url)).blob());
+    }
+    entries.push(...incoming);
+    persist();
+    const cur = invSettings(), old = data.invoice || {};
+    localStorage.setItem(INV_KEY, JSON.stringify({ ...old, ...cur, seq: Math.max(cur.seq || 0, old.seq || 0) }));
+    render();
+    alert(`Restored ${incoming.length} entr${incoming.length > 1 ? 'ies' : 'y'}.`);
+  } catch (err) {
+    alert('Restore failed: ' + err.message);
+  }
+});
 
 // ---------- Invoice ----------
 const INV_KEY = 'momowes.invoice';
