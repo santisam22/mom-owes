@@ -39,7 +39,15 @@
   .hero .label { color: var(--muted); font-size: 15px; }
   .hero .amount { font-size: 44px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
   .hero .sub { color: var(--muted); font-size: 14px; }
-  .send { margin-top: 12px; background: var(--card); color: var(--accent); font-weight: 600; padding: 10px 16px; border-radius: 999px; font-size: 15px; }
+  .hero-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .send { background: var(--card); color: var(--accent); font-weight: 600; padding: 10px 16px; border-radius: 999px; font-size: 15px; }
+  .inv-summary { text-align: center; color: var(--muted); font-size: 15px; margin: 4px 0 16px; }
+  .inv-summary b { display: block; color: var(--text); font-size: 34px; font-weight: 700; letter-spacing: -.02em; }
+  .toggle { display: flex; align-items: center; justify-content: space-between; background: var(--bg); border-radius: 12px; padding: 12px; margin-bottom: 10px; font-size: 16px; }
+  .toggle input { width: 22px; height: 22px; accent-color: var(--accent); }
+  .ready { display: flex; gap: 10px; }
+  .ready button { flex: 1; }
+  .secondary { width: 100%; background: var(--bg); color: var(--accent); font-weight: 600; border-radius: 12px; padding: 14px; font-size: 17px; margin-top: 4px; }
   .tabs { display: flex; background: var(--line); border-radius: 10px; padding: 2px; margin-bottom: 12px; }
   .tabs button { flex: 1; padding: 7px; border-radius: 8px; font-size: 14px; font-weight: 500; color: var(--muted); }
   .tabs button.sel { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
@@ -126,7 +134,10 @@
     <div class="label">Mom owes you</div>
     <div class="amount" id="balance">$0.00</div>
     <div class="sub" id="balanceSub"></div>
-    <button class="send" id="sendBtn">Send list to Mom</button>
+    <div class="hero-actions" id="heroActions">
+      <button class="send" id="sendBtn">Send list to Mom</button>
+      <button class="send" id="invoiceBtn">🧾 Invoice</button>
+    </div>
   </section>
 
   <div class="tabs">
@@ -136,9 +147,6 @@
 
   <div id="list"></div>
 
-  <div class="footer-links">
-    <button id="exportBtn">Export CSV</button>
-  </div>
 </main>
 
 <div class="fabs">
@@ -172,11 +180,33 @@
   </form>
 </div>
 
+<div id="invWrap">
+  <div class="scrim" id="invScrim"></div>
+  <form class="sheet" id="invSheet" autocomplete="off">
+    <div class="sheet-head">
+      <button type="button" id="invCancel">Cancel</button>
+      <h3>Invoice</h3>
+      <span style="min-width:56px"></span>
+    </div>
+    <div class="inv-summary" id="invSummary"></div>
+    <div class="field"><label for="invFrom">From</label><input id="invFrom" placeholder="Your name" maxlength="60"></div>
+    <div class="field"><label for="invTo">Bill to</label><input id="invTo" placeholder="Mom" maxlength="60"></div>
+    <div class="field"><label for="invPay">Pay me</label><input id="invPay" placeholder="e.g. Venmo @yourname" maxlength="90"></div>
+    <label class="toggle">Attach receipt photos <input type="checkbox" id="invPhotos" checked></label>
+    <button class="save" id="invMake" type="submit">Create invoice</button>
+    <div class="ready hidden" id="invReady">
+      <button class="secondary" id="invPreview" type="button">Preview</button>
+      <button class="save" id="invShare" type="button">Share PDF</button>
+    </div>
+  </form>
+</div>
+
 <div class="viewer" id="viewer">
   <header><span id="viewerTitle"></span><button id="viewerClose">Done</button></header>
   <div class="body" id="viewerBody"></div>
 </div>
 
+<script src="invoice.js"></script>
 <script>
 // ---------- Config ----------
 const CATEGORIES = [
@@ -277,7 +307,7 @@ function render() {
     balance < 0 ? `She's paid ${money.format(-balance)} ahead`
     : unpaid.length ? `${unpaid.length} unpaid expense${unpaid.length > 1 ? 's' : ''}`
     : entries.length ? 'All paid back 🎉' : 'Add an expense to get started';
-  document.getElementById('sendBtn').classList.toggle('hidden', !unpaid.length);
+  document.getElementById('heroActions').classList.toggle('hidden', !unpaid.length);
 
   const shown = (filter === 'unpaid' ? unpaid : entries)
     .slice().sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
@@ -533,15 +563,114 @@ document.getElementById('sendBtn').onclick = async () => {
   await shareOrDownload(null, `Hi Mom! Here's what's still owed:\n\n${lines.join('\n')}\n\nTotal: ${money.format(balance)}`);
 };
 
-document.getElementById('exportBtn').onclick = () => {
-  const { status } = computeStatus();
-  const rows = [['Date', 'Type', 'Category', 'Amount', 'Still owed', 'Note'],
-    ...entries.slice().sort((a, b) => a.date.localeCompare(b.date)).map(e => [
-      e.date, e.type === 'payment' ? 'Payback' : 'Expense',
-      e.type === 'payment' ? '' : (catById[e.cat] || catById.other).name,
-      e.amount.toFixed(2), e.type === 'payment' ? '' : status[e.id].toFixed(2), e.note || ''])];
-  const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-  shareOrDownload(new File([csv], 'mom-owes.csv', { type: 'text/csv' }));
+// ---------- Invoice ----------
+const INV_KEY = 'momowes.invoice';
+const invWrap = document.getElementById('invWrap');
+const invEls = ['invFrom', 'invTo', 'invPay', 'invPhotos'].reduce((o, id) => (o[id] = document.getElementById(id), o), {});
+const longDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+let invFiles = null, invUrl = null;
+
+function invSettings() { try { return JSON.parse(localStorage.getItem(INV_KEY)) || {}; } catch { return {}; } }
+function resetInvoice() {
+  invFiles = null;
+  if (invUrl) { URL.revokeObjectURL(invUrl); invUrl = null; }
+  document.getElementById('invMake').classList.remove('hidden');
+  document.getElementById('invMake').disabled = false;
+  document.getElementById('invMake').textContent = 'Create invoice';
+  document.getElementById('invReady').classList.add('hidden');
+}
+
+document.getElementById('invoiceBtn').onclick = () => {
+  const s = invSettings();
+  invEls.invFrom.value = s.from || '';
+  invEls.invTo.value = s.to ?? 'Mom';
+  invEls.invPay.value = s.pay || '';
+  invEls.invPhotos.checked = s.photos !== false;
+  const { status, balance } = computeStatus();
+  const count = entries.filter(e => e.type === 'expense' && status[e.id] > 0).length;
+  document.getElementById('invSummary').innerHTML =
+    `<b>${money.format(balance)}</b>${count} unpaid expense${count > 1 ? 's' : ''}`;
+  resetInvoice();
+  invWrap.classList.add('open');
+};
+const closeInvoice = () => { invWrap.classList.remove('open'); document.activeElement?.blur(); };
+document.getElementById('invCancel').onclick = closeInvoice;
+document.getElementById('invScrim').onclick = closeInvoice;
+Object.values(invEls).forEach(el => el.addEventListener('input', () => { if (invFiles) resetInvoice(); }));
+
+document.getElementById('invSheet').addEventListener('submit', async e => {
+  e.preventDefault();
+  const makeBtn = document.getElementById('invMake');
+  makeBtn.disabled = true; makeBtn.textContent = 'Creating…';
+  try {
+    const settings = { from: invEls.invFrom.value.trim(), to: invEls.invTo.value.trim(), pay: invEls.invPay.value.trim(), photos: invEls.invPhotos.checked };
+    const seq = (invSettings().seq || 0) + 1;
+    localStorage.setItem(INV_KEY, JSON.stringify({ ...settings, seq }));
+    const number = 'INV-' + String(seq).padStart(4, '0');
+
+    const { status } = computeStatus();
+    const unpaid = entries.filter(x => x.type === 'expense' && status[x.id] > 0)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.created - b.created);
+    const rows = unpaid.map(x => ({
+      date: longDate.format(parseDay(x.date)),
+      desc: x.note || (catById[x.cat] || catById.other).name,
+      cat: (catById[x.cat] || catById.other).name,
+      amount: x.amount, owed: status[x.id],
+    }));
+    const subtotal = unpaid.reduce((s, x) => s + x.amount, 0);
+    const due = unpaid.reduce((s, x) => s + status[x.id], 0);
+
+    // Photos go inside the PDF; scanned PDFs are shared alongside it.
+    const receipts = [], extras = [], scanNotes = [];
+    if (settings.photos) {
+      for (const x of unpaid) {
+        for (const slot of slotsFor(x.cat)) {
+          const id = x.files?.[slot.key]; if (!id) continue;
+          const blob = await getFile(id); if (!blob) continue;
+          const caption = `${longDate.format(parseDay(x.date))}  -  ${x.note || (catById[x.cat] || catById.other).name}  -  ${slot.label}`;
+          if (blob.type === 'application/pdf') {
+            const name = `${number} receipt ${extras.length + 1} - ${x.date}.pdf`;
+            extras.push(new File([blob], name, { type: 'application/pdf' }));
+            scanNotes.push(`${x.note || (catById[x.cat] || catById.other).name} (${x.date}): see "${name}"`);
+          } else receipts.push({ caption, blob });
+        }
+      }
+    }
+
+    const pdf = await makeInvoicePdf({
+      number, date: longDate.format(new Date()), from: settings.from, to: settings.to, payNote: settings.pay,
+      rows, totals: { subtotal, paid: Math.round((subtotal - due) * 100) / 100, due }, receipts, scanNotes,
+      fmt: v => money.format(v),
+    });
+    const fileName = `Invoice ${number}${settings.to ? ' - ' + settings.to.replace(/[\\/:*?"<>|]/g, '') : ''}.pdf`;
+    invFiles = [new File([pdf], fileName, { type: 'application/pdf' }), ...extras];
+    invUrl = URL.createObjectURL(invFiles[0]);
+    makeBtn.classList.add('hidden');
+    document.getElementById('invReady').classList.remove('hidden');
+  } catch (err) {
+    console.error(err);
+    alert('Sorry, the invoice could not be created.');
+    resetInvoice();
+  }
+});
+
+// Sharing has to start straight from a tap, so the PDF is built first and shared on a second tap.
+document.getElementById('invShare').onclick = async () => {
+  if (!invFiles) return;
+  const payload = { files: invFiles };
+  if (navigator.share && navigator.canShare && navigator.canShare(payload)) {
+    try { await navigator.share(payload); } catch (err) { if (err.name !== 'AbortError') alert('Sharing failed: ' + err.message); }
+    return;
+  }
+  for (const f of invFiles) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+};
+document.getElementById('invPreview').onclick = () => {
+  if (!invUrl) return;
+  if (!window.open(invUrl, '_blank')) openViewer(invFiles[0], 'Invoice');
 };
 
 render();

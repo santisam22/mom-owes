@@ -1,7 +1,7 @@
 // Offline support. Pages load from the network when online (so updates show up right away)
 // and fall back to the cached copy when offline.
-const CACHE = 'momowes-v2';
-const FILES = ['./', 'index.html', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'momowes-v3';
+const FILES = ['./', 'index.html', 'invoice.js', 'manifest.json', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
