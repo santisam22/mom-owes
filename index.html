@@ -675,8 +675,27 @@ document.getElementById('invPreview').onclick = () => {
 
 render();
 
+// Updates: check whenever the app comes back to the screen (iPhone resumes home-screen apps
+// instead of reloading them). When a new version takes over, reload — but never while a form is open.
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js');
+  const hadController = !!navigator.serviceWorker.controller;
+  let updateReady = false;
+  const busy = () => wrap.classList.contains('open') || invWrap.classList.contains('open')
+    || document.getElementById('viewer').classList.contains('show');
+  const applyUpdate = () => { if (updateReady && !busy()) location.reload(); };
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return; // first install, nothing to refresh
+    updateReady = true; applyUpdate();
+  });
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    const check = () => { reg.update().catch(() => {}); applyUpdate(); };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') check(); });
+    window.addEventListener('pageshow', check);
+    window.addEventListener('focus', check);
+  });
+  // If an update arrived while a form was open, apply it once the form closes.
+  [wrap, invWrap, document.getElementById('viewer')].forEach(el =>
+    new MutationObserver(applyUpdate).observe(el, { attributes: true, attributeFilter: ['class'] }));
 }
 </script>
 </body>
